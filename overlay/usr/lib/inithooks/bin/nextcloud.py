@@ -24,6 +24,7 @@ from libinithooks.inithooks_log import InitLog
 from libinithooks import inithooks_cache
 
 DEFAULT_DOMAIN = "www.example.com"
+CLI_URL_CACHE = "NEXTCLOUD_CLI_URL"
 log = InitLog("nextcloud")
 
 # set_password return value constants
@@ -86,6 +87,24 @@ def set_admin_email(email: str):
     if applied != email:
         raise RuntimeError("Nextcloud admin recovery email verification failed")
     inithooks_cache.write("APP_EMAIL", applied)
+
+
+def set_generated_cli_url(domain: str):
+    """Keep background links aligned with setup without replacing custom URLs."""
+    result = subprocess.run(
+        ["/usr/local/bin/turnkey-occ", "config:system:get", "overwrite.cli.url",
+         "--default-value=http://localhost"],
+        check=True, capture_output=True, text=True,
+    )
+    current = result.stdout.strip()
+    previous = inithooks_cache.read(CLI_URL_CACHE).strip()
+    if current == "http://localhost" or (previous and current == previous):
+        new_url = f"https://{domain}"
+        subprocess.run(
+            ["/usr/local/bin/turnkey-occ", "config:system:set",
+             "overwrite.cli.url", f"--value={new_url}"], check=True,
+        )
+        inithooks_cache.write(CLI_URL_CACHE, new_url)
 
 
 def set_password(password: str) -> tuple[int, str, list[str]]:
@@ -271,7 +290,9 @@ def main():
     # service-user access before inspecting them, without running app PHP as root.
     subprocess.run(["/usr/local/sbin/turnkey-nextcloud-config-permissions"], check=True)
     remove_legacy_read_only_config()
-    if not email and not get_admin_email():
+    # Headless setup supplies a placeholder, not an owner recovery address.
+    # Explicit --email input still takes precedence, including unattended setup.
+    if not email and get_admin_email() in ("", "admin@example.com"):
         # Existing unattended preseeds supplied password and domain only.
         # Do not turn those into a new interactive prompt or invent an owner.
         if password and domain:
@@ -306,6 +327,7 @@ def main():
         "/usr/local/bin/turnkey-occ", "config:system:set",
         "trusted_domains", "1", f"--value={domain}"
     ], check=True)
+    set_generated_cli_url(domain)
     inithooks_cache.write("APP_DOMAIN", domain)
 
     random = (

@@ -4,6 +4,10 @@ turnkey-nextcloud-19.1 (1) turnkey; urgency=medium
     the application configuration owned by the web service user.
   * Preserve supported configuration permissions during supervised updates
     and remove the legacy read-only configuration that blocked reconfiguration.
+  * Request the administrator's recovery email when first login follows a
+    headless setup that used the example address.
+  * Use the selected site address for background email links while preserving
+    an administrator's customized command-line URL.
 
  -- Liraz Siri <liraz@liraz.org>  Sat, 28 Nov 2026 00:00:00 +0000
 

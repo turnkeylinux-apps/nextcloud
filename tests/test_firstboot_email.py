@@ -26,6 +26,7 @@ class RecoveryEmailTests(unittest.TestCase):
         logging.InitLog = MagicMock()
         cache = ModuleType("libinithooks.inithooks_cache")
         cache.write = MagicMock()
+        cache.read = MagicMock(return_value="")
         package.inithooks_cache = cache
         modules = {
             "libinithooks": package,
@@ -43,11 +44,16 @@ class RecoveryEmailTests(unittest.TestCase):
         self.dialog.get_input.return_value = "cloud.example.org"
         self.dialog.get_password.return_value = "new-password"
         self.email = ""
+        self.cli_url = "http://localhost"
         self.events = []
         self.calls = []
 
     def run_command(self, args, **kwargs):
         self.calls.append(args)
+        if args[1:3] == ["config:system:get", "overwrite.cli.url"]:
+            return SimpleNamespace(stdout=self.cli_url + "\n")
+        if args[1:3] == ["config:system:set", "overwrite.cli.url"]:
+            self.cli_url = args[3].removeprefix("--value=")
         if "user:info" in args:
             return SimpleNamespace(stdout=json.dumps({"email": self.email}))
         if "user:setting" in args:
@@ -88,6 +94,59 @@ class RecoveryEmailTests(unittest.TestCase):
         self.assertEqual(self.events, ["password", "email"])
         self.assertEqual(self.email, "owner@example.org")
         self.cache.write.assert_any_call("APP_EMAIL", "owner@example.org")
+
+    def test_headless_fallback_prompts_for_actual_recovery_owner(self):
+        self.email = "admin@example.com"
+        code, _ = self.run_main([])
+        self.assertEqual(code, 0)
+        self.dialog.get_email.assert_called_once()
+        self.assertEqual(self.email, "owner@example.org")
+        self.assertEqual(self.events, ["password", "email"])
+        self.cache.write.assert_any_call("APP_EMAIL", "owner@example.org")
+
+    def test_default_cli_url_uses_selected_https_domain(self):
+        self.email = "owner@example.org"
+        code, _ = self.run_main(["--pass=new-password", "--domain=cloud.example.org:8443"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.cli_url, "https://cloud.example.org:8443")
+        self.cache.write.assert_any_call(self.hook.CLI_URL_CACHE, self.cli_url)
+
+    def test_generated_cli_url_tracks_reconfiguration(self):
+        self.email = "owner@example.org"
+        self.cli_url = "https://old.example.org"
+        self.cache.read.return_value = self.cli_url
+        code, _ = self.run_main(["--pass=new-password", "--domain=new.example.org"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.cli_url, "https://new.example.org")
+
+    def test_custom_cli_url_is_preserved(self):
+        self.email = "owner@example.org"
+        self.cli_url = "https://public.example.org/nextcloud"
+        self.cache.read.return_value = "https://old.example.org"
+        code, _ = self.run_main(["--pass=new-password", "--domain=new.example.org"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.cli_url, "https://public.example.org/nextcloud")
+        self.assertNotIn(self.hook.CLI_URL_CACHE, [call.args[0] for call in self.cache.write.call_args_list])
+
+    def test_unattended_fallback_requires_explicit_owner(self):
+        self.email = "admin@example.com"
+        code, error = self.run_main(["--pass=new-password", "--domain=DEFAULT"])
+        self.assertEqual(code, 1)
+        self.assertIn("APP_EMAIL/--email is required", error)
+        self.assertEqual(self.email, "admin@example.com")
+        self.assertFalse(self.events)
+        self.cache.write.assert_not_called()
+        self.hook.Dialog.assert_not_called()
+
+    def test_explicit_email_keeps_preseed_contract_even_for_fallback_address(self):
+        self.email = "existing@example.org"
+        code, _ = self.run_main([
+            "--pass=new-password", "--domain=DEFAULT", "--email=admin@example.com",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.email, "admin@example.com")
+        self.assertEqual(self.events, ["password", "email"])
+        self.hook.Dialog.assert_not_called()
 
     def test_new_preseed_applies_normalized_email_and_default_domain(self):
         code, _ = self.run_main(
