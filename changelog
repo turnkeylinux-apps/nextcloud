@@ -1,3 +1,12 @@
+turnkey-nextcloud-19.1 (1) turnkey; urgency=medium
+
+  * Restore Nextcloud background jobs and configuration changes by keeping
+    the application configuration owned by the web service user.
+  * Preserve supported configuration permissions during supervised updates
+    and remove the legacy read-only configuration that blocked reconfiguration.
+
+ -- Liraz Siri <liraz@liraz.org>  Sat, 28 Nov 2026 00:00:00 +0000
+
 turnkey-nextcloud-19.0.3 (1) turnkey; urgency=medium
 
   * Highlights:
