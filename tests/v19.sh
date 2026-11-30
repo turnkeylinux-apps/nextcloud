@@ -77,6 +77,26 @@ curl "${curl_args[@]}" "${auth_args[@]}" -f "$dav" >"$work/download.txt"
 cmp "$work/upload.txt" "$work/download.txt"
 
 turnkey-occ integrity:check-core
+# The test invokes cron.php directly. Pause the scheduler while doing so to
+# avoid overlapping a scheduled run, then restore it even on test failure.
+systemctl --quiet is-active cron.service
+trap 'systemctl start cron.service || :' EXIT
+systemctl stop cron.service
+# Debian cron lets already-started jobs finish after the daemon stops.
+deadline=$((SECONDS + 300))
+while :; do
+    if pgrep -f '^/usr/bin/php -f /var/www/nextcloud/cron.php$' >/dev/null; then
+        if ((SECONDS >= deadline)); then
+            echo 'Existing Nextcloud cron job did not finish.' >&2
+            exit 1
+        fi
+        sleep 2
+    else
+        status=$?
+        ((status == 1)) || exit "$status"
+        break
+    fi
+done
 assert_scheduled_jobs() {
     # Invoke the actual cron entry point as its configured user; the occ
     # wrapper can otherwise conceal a mismatched config owner.
@@ -94,6 +114,9 @@ assert_scheduled_jobs
 source /usr/local/sbin/turnkey-nextcloud-update
 restore_permissions
 assert_scheduled_jobs
+systemctl start cron.service
+systemctl --quiet is-active cron.service
+trap - EXIT
 if runuser -u www-data -- /usr/local/sbin/turnkey-nextcloud-update; then
     echo 'non-root updater invocation unexpectedly succeeded' >&2
     exit 1
@@ -103,7 +126,16 @@ systemctl restart mariadb.service redis-server.service apache2.service
 curl "${curl_args[@]}" "${auth_args[@]}" -f "$dav" >"$work/after-restart.txt"
 cmp "$work/upload.txt" "$work/after-restart.txt"
 curl "${curl_args[@]}" "${auth_args[@]}" -f -X DELETE "$dav"
-! grep -F -- "$password" /var/log/inithooks.log
+if grep -Fq -- "$password" /var/log/inithooks.log; then
+    echo 'Nextcloud password appeared in the firstboot log.' >&2
+    exit 1
+else
+    status=$?
+    if ((status != 1)); then
+        echo 'Could not inspect the Nextcloud firstboot log.' >&2
+        exit "$status"
+    fi
+fi
 
 cat >"$result" <<EOF
 package_source=official Nextcloud 34.0.5 release ZIP pinned by SHA-256
